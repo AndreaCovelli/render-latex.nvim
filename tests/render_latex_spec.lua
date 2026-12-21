@@ -524,6 +524,38 @@ describe("render_latex.detect", function()
     assert.are.equal("inline", inline[1].text)
   end)
 
+  it("ignores deeper and mixed tab indented code", function()
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+      "     $$ hidden $$",
+      "  \t$$ hidden too $$",
+      "",
+      "$$ visible $$",
+    })
+    local equations = detect.scan(buf)
+    assert.are.equal(1, #equations)
+    assert.are.equal("visible", equations[1].text)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("invalidates a distant list continuation after its marker changes", function()
+    local buf = vim.api.nvim_create_buf(false, true)
+    local lines = { "- item" }
+    for _ = 1, 80 do
+      lines[#lines + 1] = "  continuation"
+    end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "    $$ x $$"
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    local equations = detect.scan(buf)
+    assert.are.equal(1, #equations)
+    vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "plain" })
+    local updated = detect.update(equations, buf, 0, 0, 0)
+    assert.are.equal(0, #updated)
+    assert.are.same(detect.scan(buf), updated)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
   it("finds math on list item lines indented four spaces", function()
     local buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, {

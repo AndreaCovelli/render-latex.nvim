@@ -238,7 +238,7 @@ end
 local function indented_code_rows(bufnr, lines)
   local rows = {}
   for index, line in ipairs(lines) do
-    if line:match("^    %S") or line:match("^\t%S") then
+    if line:match("^    ") or line:match("^ *\t") then
       rows[index] = true
     end
   end
@@ -856,6 +856,18 @@ function M.update(equations, bufnr, start_row, old_end_row, new_end_row)
 
   local affected_start = math.max(0, start_row - 50)
   local affected_end = math.min(line_count - 1, new_end_row + 50)
+  local current = scan_context(bufnr)
+  for row = 1, line_count do
+    if row - 1 < affected_start or row - 1 > affected_end then
+      local old_row = row
+      if row - 1 > new_end_row then
+        old_row = row - line_delta
+      end
+      if not not current.ignored[row] ~= not not previous.ignored[old_row] then
+        return M.scan(bufnr)
+      end
+    end
+  end
   local rescan_start, rescan_end = affected_start, affected_end
   -- Only intersect the original window; neighboring equations must not extend it to EOF.
   for _, equation in ipairs(mapped) do
