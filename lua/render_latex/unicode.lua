@@ -1226,9 +1226,12 @@ convert_token = function(text, pos)
     return c, pos + 1
   end
   if c == "^" or c == "_" then
-    local arg, _, after = read_argument(text, pos + 1)
+    local arg, raw, after = read_argument(text, pos + 1)
     if arg == nil then
       return c, pos + 1
+    end
+    if raw:find("[%^_]") then
+      return c .. "(" .. arg .. ")", after
     end
     return script_text(c, arg), after
   end
