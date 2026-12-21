@@ -61,6 +61,7 @@ end
 ---@field delayed_render table<string, boolean>
 ---@field placeholders table<string, integer>
 ---@field labels table<string, integer>
+---@field window_marks table<integer, table>
 ---@field source_line_marks table<string, integer[]>
 ---@field mark_layouts table<string, string>
 ---@field label_layouts table<string, string>
@@ -114,6 +115,7 @@ local function get_buffer_state(bufnr)
     delayed_render = {},
     placeholders = {},
     labels = {},
+    window_marks = {},
     source_line_marks = {},
     mark_layouts = {},
     label_layouts = {},
@@ -307,6 +309,11 @@ local function clear_window_images(bufnr, state, winid)
       end)
     end
   end
+  local record = state.window_marks[winid]
+  if record then
+    pcall(vim.api.nvim_buf_clear_namespace, bufnr, record.ns, 0, -1)
+    state.window_marks[winid] = nil
+  end
   state.images[winid] = nil
   state.placements[winid] = nil
   state.focused_keys[winid] = nil
@@ -317,6 +324,10 @@ local function clear_marks(bufnr)
   local state = buffers[bufnr]
   if state == nil then
     return
+  end
+  for winid, record in pairs(state.window_marks) do
+    pcall(vim.api.nvim_buf_clear_namespace, bufnr, record.ns, 0, -1)
+    state.window_marks[winid] = nil
   end
   Annotations.clear_marks(bufnr, Config.ns, state)
   for _, mark_ids in pairs(state.source_line_marks) do
@@ -336,12 +347,27 @@ local function clear_source_line_marks(bufnr, state, key)
   state.source_line_marks[key] = nil
 end
 
+local function clear_window_mark(bufnr, record, key)
+  local mark = record.marks[key]
+  if mark then
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, record.ns, mark)
+  end
+  for _, id in ipairs(record.source_line_marks[key] or {}) do
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, record.ns, id)
+  end
+  record.marks[key], record.source_line_marks[key], record.mark_layouts[key] = nil, nil, nil
+  Annotations.clear_label(bufnr, record.ns, record, key)
+end
+
 local function clear_equation_display(bufnr, key, backend, backend_resolved)
   local state = buffers[bufnr]
   if state == nil then
     return
   end
 
+  for _, record in pairs(state.window_marks) do
+    clear_window_mark(bufnr, record, key)
+  end
   local mark_id = state.marks[key]
   if mark_id ~= nil then
     pcall(vim.api.nvim_buf_del_extmark, bufnr, Config.ns, mark_id)
@@ -708,8 +734,9 @@ local function reserved_line(grid, row)
   return { { string.rep(" ", grid.offset) }, { grid.row(row), grid.hl } }
 end
 
-local function ensure_mark(bufnr, equation, meta, context, grid)
-  local state = get_buffer_state(bufnr)
+local function ensure_mark(bufnr, equation, meta, context, grid, record)
+  local state = record or get_buffer_state(bufnr)
+  local ns = record and record.ns or Config.ns
   local source_lines = equation.end_row - equation.start_row + 1
   local reserved = math.max(0, meta.height_cells - source_lines)
   local layout = table.concat({
@@ -732,26 +759,25 @@ local function ensure_mark(bufnr, equation, meta, context, grid)
   end
 
   if state.marks[equation.key] ~= nil then
-    pcall(vim.api.nvim_buf_del_extmark, bufnr, Config.ns, state.marks[equation.key])
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, ns, state.marks[equation.key])
   end
   for _, mark_id in ipairs(state.source_line_marks[equation.key] or {}) do
-    pcall(vim.api.nvim_buf_del_extmark, bufnr, Config.ns, mark_id)
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, ns, mark_id)
   end
   state.source_line_marks[equation.key] = {}
 
-  state.marks[equation.key] =
-    vim.api.nvim_buf_set_extmark(bufnr, Config.ns, equation.start_row, 0, {
-      end_row = equation.end_row + 1,
-      end_col = 0,
-      virt_lines = virt_lines,
-      conceal = Config.conceal and "" or nil,
-      hl_mode = "combine",
-      priority = 250,
-    })
+  state.marks[equation.key] = vim.api.nvim_buf_set_extmark(bufnr, ns, equation.start_row, 0, {
+    end_row = equation.end_row + 1,
+    end_col = 0,
+    virt_lines = virt_lines,
+    conceal = Config.conceal and "" or nil,
+    hl_mode = "combine",
+    priority = 250,
+  })
   if context.clear_source_line_background then
     for row = equation.start_row, equation.end_row do
       state.source_line_marks[equation.key][#state.source_line_marks[equation.key] + 1] =
-        vim.api.nvim_buf_set_extmark(bufnr, Config.ns, row, 0, {
+        vim.api.nvim_buf_set_extmark(bufnr, ns, row, 0, {
           line_hl_group = "Normal",
           priority = 255,
         })
@@ -764,7 +790,7 @@ local function ensure_mark(bufnr, equation, meta, context, grid)
         break
       end
       state.source_line_marks[equation.key][#state.source_line_marks[equation.key] + 1] =
-        vim.api.nvim_buf_set_extmark(bufnr, Config.ns, equation.start_row + offset, 0, {
+        vim.api.nvim_buf_set_extmark(bufnr, ns, equation.start_row + offset, 0, {
           virt_text = { { grid.row(image_row), grid.hl } },
           virt_text_pos = "overlay",
           virt_text_win_col = grid.offset,
@@ -776,8 +802,9 @@ local function ensure_mark(bufnr, equation, meta, context, grid)
   state.mark_layouts[equation.key] = layout
 end
 
-local function ensure_preview_mark(bufnr, equation, meta, grid)
-  local state = get_buffer_state(bufnr)
+local function ensure_preview_mark(bufnr, equation, meta, grid, record)
+  local state = record or get_buffer_state(bufnr)
+  local ns = record and record.ns or Config.ns
   local layout = table.concat({
     "preview",
     equation.end_row,
@@ -794,11 +821,14 @@ local function ensure_preview_mark(bufnr, equation, meta, grid)
   end
 
   if state.marks[equation.key] ~= nil then
-    pcall(vim.api.nvim_buf_del_extmark, bufnr, Config.ns, state.marks[equation.key])
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, ns, state.marks[equation.key])
   end
-  clear_source_line_marks(bufnr, state, equation.key)
+  for _, id in ipairs(state.source_line_marks[equation.key] or {}) do
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, ns, id)
+  end
+  state.source_line_marks[equation.key] = nil
 
-  state.marks[equation.key] = vim.api.nvim_buf_set_extmark(bufnr, Config.ns, equation.end_row, 0, {
+  state.marks[equation.key] = vim.api.nvim_buf_set_extmark(bufnr, ns, equation.end_row, 0, {
     virt_lines = virt_lines,
     hl_mode = "combine",
     priority = 250,
@@ -1019,23 +1049,29 @@ local function update_image(bufnr, winid, equation, meta, backend, window, previ
   return true
 end
 
--- The placeholder text for an equation, centered as the fixed placement would be in
--- the snapshot's primary window. Nil until that window holds the image.
-local function placeholder_grid(bufnr, equation, meta, backend, snapshot)
-  local winid = snapshot.primary
+-- Measure the usable text area separately for each window, including gutters.
+local function placeholder_bounds(bufnr, winid, window)
+  local info = vim.fn.getwininfo(winid)[1]
+  local text_col = info.wincol + info.textoff
+  local bounds = Sources.image_bounds(bufnr, winid, window, { row = info.winrow, col = text_col })
+  local start_col = bounds.start_col or text_col
+  local width =
+    math.max(0, math.min(bounds.width or window.width, info.wincol + info.width - start_col))
+  return text_col, start_col, width
+end
+
+local function placeholder_grid(bufnr, equation, meta, backend, snapshot, winid)
+  winid = winid or snapshot.primary
   local state = get_buffer_state(bufnr)
   local handle = winid ~= nil and state.images[winid] and state.images[winid][equation.key]
   local image_id = handle and backend.image_id(handle)
   if image_id == nil then
     return nil
   end
-
-  local window = snapshot.windows[winid]
-  local info = vim.fn.getwininfo(winid)[1]
-  local text_col = info.wincol + info.textoff
-  local bounds = Sources.image_bounds(bufnr, winid, window, { row = info.winrow, col = text_col })
-  local width = math.max(1, bounds.width or window.width)
-  local start_col = bounds.start_col or text_col
+  local text_col, start_col, width = placeholder_bounds(bufnr, winid, snapshot.windows[winid])
+  if meta.width_cells > width then
+    return nil
+  end
   local offset = math.max(0, start_col - text_col + math.floor((width - meta.width_cells) / 2))
   local cells = meta.width_cells
   return {
@@ -1048,8 +1084,6 @@ local function placeholder_grid(bufnr, equation, meta, backend, snapshot)
   }
 end
 
--- Shows a rendered equation in every window of the snapshot, below its source when
--- `preview` is set (live preview while editing), over it otherwise.
 local function show_equation(
   bufnr,
   equation,
@@ -1058,7 +1092,8 @@ local function show_equation(
   snapshot,
   active_images,
   context,
-  preview
+  preview,
+  visible_index
 )
   local function place_images()
     for _, winid in ipairs(snapshot.winids) do
@@ -1068,32 +1103,77 @@ local function show_equation(
       end
     end
   end
-
   if not uses_placeholders(backend) then
     if preview then
       ensure_preview_mark(bufnr, equation, meta)
     else
+      update_label(context, bufnr, get_buffer_state(bufnr), equation, visible_index)
       ensure_mark(bufnr, equation, meta, context)
     end
     place_images()
     return
   end
 
-  -- The placeholder text needs the image id, so the image comes first
-  place_images()
-  local grid = placeholder_grid(bufnr, equation, meta, backend, snapshot)
-  if grid == nil then
+  if vim.api.nvim__ns_set then
+    local state = get_buffer_state(bufnr)
+    for _, winid in ipairs(snapshot.winids) do
+      local record = state.window_marks[winid]
+      if not record then
+        local ns = vim.api.nvim_create_namespace("render-latex-window-" .. winid)
+        vim.api.nvim__ns_set(ns, { wins = { winid } })
+        record = {
+          ns = ns,
+          marks = {},
+          source_line_marks = {},
+          mark_layouts = {},
+          labels = {},
+          label_layouts = {},
+        }
+        state.window_marks[winid] = record
+      end
+      local _, _, width = placeholder_bounds(bufnr, winid, snapshot.windows[winid])
+      local placed = meta.width_cells <= width
+        and update_image(bufnr, winid, equation, meta, backend, snapshot.windows[winid], preview)
+      local grid = placed and placeholder_grid(bufnr, equation, meta, backend, snapshot, winid)
+      if grid then
+        active_images[winid] = active_images[winid] or {}
+        active_images[winid][equation.key] = true
+        if preview then
+          ensure_preview_mark(bufnr, equation, meta, grid, record)
+          Annotations.clear_label(bufnr, record.ns, record, equation.key)
+        else
+          ensure_mark(bufnr, equation, meta, context, grid, record)
+          if not should_suppress_label(context) then
+            Annotations.set_equation_label(bufnr, record.ns, record, equation, visible_index)
+          else
+            Annotations.clear_label(bufnr, record.ns, record, equation.key)
+          end
+        end
+      else
+        clear_window_mark(bufnr, record, equation.key)
+      end
+    end
     return
   end
-  if preview then
-    ensure_preview_mark(bufnr, equation, meta, grid)
-  else
-    ensure_mark(bufnr, equation, meta, context, grid)
+
+  place_images()
+  local grid = placeholder_grid(bufnr, equation, meta, backend, snapshot)
+  if grid then
+    if preview then
+      ensure_preview_mark(bufnr, equation, meta, grid)
+    else
+      update_label(context, bufnr, get_buffer_state(bufnr), equation, visible_index)
+      ensure_mark(bufnr, equation, meta, context, grid)
+    end
   end
 end
 
 local function clear_unplaced_display(bufnr, state, key, active_images, backend)
-  if state.marks[key] == nil then
+  local has_mark = state.marks[key] ~= nil
+  for _, record in pairs(state.window_marks) do
+    has_mark = has_mark or record.marks[key] ~= nil
+  end
+  if not has_mark then
     return
   end
   for winid, keys in pairs(active_images) do
@@ -1105,6 +1185,18 @@ local function clear_unplaced_display(bufnr, state, key, active_images, backend)
 end
 
 local function cleanup_inactive(state, bufnr, active, active_images, backend)
+  for winid, record in pairs(state.window_marks) do
+    if not Util.win_is_valid(winid) then
+      pcall(vim.api.nvim_buf_clear_namespace, bufnr, record.ns, 0, -1)
+      state.window_marks[winid] = nil
+    else
+      for key in pairs(record.marks) do
+        if not active[key] or not (active_images[winid] and active_images[winid][key]) then
+          clear_window_mark(bufnr, record, key)
+        end
+      end
+    end
+  end
   for key, mark_id in pairs(state.marks) do
     if not active[key] then
       pcall(vim.api.nvim_buf_del_extmark, bufnr, Config.ns, mark_id)
@@ -1201,8 +1293,17 @@ local function update_existing_visible(bufnr, indexed_equations, snapshot)
         end
         needs_render = true
       else
-        update_label(context, bufnr, state, equation, visible_index)
-        show_equation(bufnr, equation, meta, backend, snapshot, active_images, context, false)
+        show_equation(
+          bufnr,
+          equation,
+          meta,
+          backend,
+          snapshot,
+          active_images,
+          context,
+          false,
+          visible_index
+        )
       end
       clear_unplaced_display(bufnr, state, equation.key, active_images, backend)
     end
@@ -1389,8 +1490,17 @@ function M.render(bufnr)
       elseif not metadata_matches(meta, equation, option_cache) then
         batch[#batch + 1] = equation
       else
-        update_label(context, bufnr, state, equation, visible_index)
-        show_equation(bufnr, equation, meta, backend, snapshot, active_images, context, false)
+        show_equation(
+          bufnr,
+          equation,
+          meta,
+          backend,
+          snapshot,
+          active_images,
+          context,
+          false,
+          visible_index
+        )
       end
       clear_unplaced_display(bufnr, state, equation.key, active_images, backend)
     end

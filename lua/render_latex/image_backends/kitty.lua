@@ -26,7 +26,8 @@ end
 
 local function generate_id()
   next_counter = next_counter + 1
-  return bit.bor(bit.lshift(current_pid_bits(), 24 - pid_bits), next_counter)
+  -- Even IDs are reserved for render-latex; zero is not a valid image ID.
+  return ((bit.lshift(current_pid_bits(), 23 - pid_bits) + next_counter - 1) % 0x7FFFFF + 1) * 2
 end
 
 local function seq(control, payload)
