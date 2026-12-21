@@ -111,7 +111,6 @@ describe("render_latex.detect", function()
     local buf = vim.api.nvim_create_buf(true, true)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     local equations = detect.scan(buf)
-
     vim.api.nvim_buf_set_lines(buf, 0, 1, false, {})
     equations = detect.update(equations, buf, 0, 0, -1)
 
@@ -4129,6 +4128,8 @@ describe("render_latex.renderer", function()
     local released = {}
     local resent
     local test_buf
+    local split_win
+    local winminwidth = vim.o.winminwidth
 
     local backend = {
       placeholders = function()
@@ -4203,7 +4204,16 @@ describe("render_latex.renderer", function()
       local overlays = {}
       local reserved = {}
       for _, mark in
-        ipairs(vim.api.nvim_buf_get_extmarks(test_buf, config.ns, 0, -1, { details = true }))
+        ipairs(
+          vim.api.nvim_buf_get_extmarks(
+            test_buf,
+            vim.api.nvim_get_namespaces()["render-latex-window-" .. vim.api.nvim_get_current_win()]
+              or config.ns,
+            0,
+            -1,
+            { details = true }
+          )
+        )
       do
         local details = mark[4]
         if details.virt_text_win_col ~= nil then
@@ -4233,8 +4243,48 @@ describe("render_latex.renderer", function()
       assert.are.equal(1, renderer.resend_images())
       assert.are.same({ ("placeholder-test:%d:5"):format(cells) }, vim.tbl_keys(resent))
       assert.are.equal("png", resent[("placeholder-test:%d:5"):format(cells)])
+
+      if vim.api.nvim__ns_set then
+        vim.o.winminwidth = 1
+        local wide_win = vim.api.nvim_get_current_win()
+        vim.cmd("vsplit")
+        split_win = vim.api.nvim_get_current_win()
+        vim.api.nvim_win_set_width(split_win, 16)
+        vim.api.nvim_win_set_cursor(split_win, { 4, 0 })
+        renderer.render(test_buf)
+        local namespaces = vim.api.nvim_get_namespaces()
+        local wide_ns = namespaces["render-latex-window-" .. wide_win]
+        local split_ns = namespaces["render-latex-window-" .. split_win]
+        local function marks(ns)
+          return vim.api.nvim_buf_get_extmarks(test_buf, ns, 0, -1, { details = true })
+        end
+        local function offset(ns)
+          for _, mark in ipairs(marks(ns)) do
+            if mark[4].virt_text_win_col then
+              return mark[4].virt_text_win_col
+            end
+          end
+        end
+        assert.is_not_nil(offset(wide_ns))
+        assert.is_not_nil(offset(split_ns))
+        assert.are_not.equal(offset(wide_ns), offset(split_ns))
+
+        vim.api.nvim_win_set_width(split_win, 3)
+        renderer.render(test_buf)
+        assert.are.same({}, marks(split_ns)) -- no conceal or placeholder; source remains visible
+        assert.is_not_nil(offset(wide_ns))
+
+        vim.api.nvim_win_close(split_win, true)
+        split_win = nil
+        renderer.render(test_buf)
+        assert.are.same({}, marks(split_ns))
+      end
     end)
 
+    if split_win and vim.api.nvim_win_is_valid(split_win) then
+      vim.api.nvim_win_close(split_win, true)
+    end
+    vim.o.winminwidth = winminwidth
     if test_buf ~= nil and vim.api.nvim_buf_is_valid(test_buf) then
       renderer.detach(test_buf)
       vim.api.nvim_buf_delete(test_buf, { force = true })
@@ -4886,7 +4936,16 @@ describe("render_latex.renderer", function()
       renderer.render(buf)
       local col, label
       for _, mark in
-        ipairs(vim.api.nvim_buf_get_extmarks(buf, config.ns, 0, -1, { details = true }))
+        ipairs(
+          vim.api.nvim_buf_get_extmarks(
+            buf,
+            vim.api.nvim_get_namespaces()["render-latex-window-" .. vim.api.nvim_get_current_win()]
+              or config.ns,
+            0,
+            -1,
+            { details = true }
+          )
+        )
       do
         local details = mark[4]
         local text = details.virt_text
